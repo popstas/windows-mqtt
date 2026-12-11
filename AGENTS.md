@@ -61,6 +61,8 @@ Run `source "$HOME/.cargo/env"` before any cargo/rust commands.
 
 ## Deployment
 
+Быстрая выкатка только node (`npm run deploy-fast`), выкатка агентом без просьбы и грабли сетевого логона OpenSSH — `docs/rules/deploy-fast.md`.
+
 `npm run deploy-local` does the whole cycle below (build installer → kill →
 silent install → relaunch). The individual steps:
 
