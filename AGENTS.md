@@ -73,9 +73,9 @@ silent install → relaunch). The individual steps:
    `src-tauri/target/release/bundle/nsis/windows-mqtt_0.0.1_x64-setup.exe`.
 2. **Stop the running app together with its Node child** — the installer can't
    replace files that are in use, and killing only the parent can leave an
-   orphan `node.exe`. Kill the whole tree:
-   `taskkill /IM windows-mqtt.exe /T /F` (the Node child runs
-   `...\windows-mqtt\_up_\src\index.js`).
+   orphan `node.exe` (the Node child runs `...\windows-mqtt\_up_\src\index.js`).
+   Use `scripts/stop-app.js`, never `taskkill /T`: it walks the process tree and
+   takes the user's Windows Terminal with it.
 3. **Run the installer silently**: `<...>_x64-setup.exe /S` (NSIS `/S` flag).
 4. **Launch**: start `C:\Users\popstas\AppData\Local\windows-mqtt\windows-mqtt.exe`.
 
@@ -91,8 +91,10 @@ rebuild+install overwrites such patches.
 
 Разработка идёт и с Linux, где собрать Windows-установщик нельзя (MSVC, NSIS,
 `LOCALAPPDATA`) и где не установлены нативные аддоны. Выкатка оттуда — через
-`data/deploy-win.sh`: он гоняет по ssh на `popstas-pc` тот же цикл, что
-`npm run deploy-local` делает локально.
+`data/deploy-win.sh`: он гоняет по ssh на основной Windows-ПК тот же цикл,
+что `npm run deploy-local` делает локально. Хост и путь репозитория на нём — в
+самом скрипте (`TARGET_HOST`, `REPO`). Приложение может стоять и на других
+машинах: туда без явной просьбы не выкатывать.
 
 ```bash
 ./data/deploy-win.sh                          # master: pull + сборка + установка + запуск

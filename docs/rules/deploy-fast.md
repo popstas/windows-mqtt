@@ -7,9 +7,11 @@
 | Только node (`src/`, тесты) | `npm run deploy-fast` |
 | UI (`index.html`) или Rust (`src-tauri/`) | `npm run deploy-local` |
 
+Обе команды выполняются на самой Windows-машине; с Linux — `data/deploy-win.sh` (`AGENTS.md`, «Выкатка на Windows-машину с Linux»).
+
 `deploy-fast` копирует node-часть в установленное приложение за секунды. Интерфейс вшит в бинарник — скрипт сам откажется, если в diff есть UI/Rust. `deploy-local` висит часами, если приложение наследует stdout: должно быть `stdio: 'ignore'`.
 
-**`deploy-fast` через `ssh popstas-pc` врал дважды; половина поломки снята, половина осталась.** Сессия OpenSSH на Windows — сетевой логон, и у него две беды сразу.
+**`deploy-fast` через ssh на Windows-машину врал дважды; половина поломки снята, половина осталась.** Сессия OpenSSH на Windows — сетевой логон, и у него две беды сразу.
 
 Первая была про джанкшены: сетевому логону запрещено их проходить, `node_modules\windows11-manager` читался как «путь не существует», строка `existsSync` в цикле копирования пропускалась, и в отчёте стояло `Скопировано ресурсов: 5` вместо шести — правка в windows11-manager никуда не ехала молча. **С 2026-08-16 её нет: зависимости больше нет вовсе** (коммит `aaeb63f`, «снять последнюю зависимость от windows11-manager»). Держалась она на одном вызове `findWindow({title: '^OBS'})` в модуле obs; теперь тот же вопрос отвечает процесс — `obs-helpers.processRunning()` спрашивает `tasklist` фильтром по имени `obs64.exe`. Следом ушли `optionalDependencies`, `scripts/deps-bundle.js`, обёртки `prepareDeps`/`restoreDeps` в `tauri-wrapper.js` и запись windows11-manager в списке копирования `deploy-fast.js`. Про junction в этом репозитории вспоминать больше не надо — ни при выкатке, ни при сборке.
 
