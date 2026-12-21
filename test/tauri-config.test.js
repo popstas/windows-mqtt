@@ -15,7 +15,7 @@ function readJson(file) {
 // Resource entries whose expansion is *expected* to include gitignored files:
 // node_modules holds installed dependencies and bin/ holds built binaries
 // (audio-watcher.exe), neither committed to git but both required at runtime.
-// See AGENTS.md "Never ship secrets in the installer" / "Known and accepted".
+// See docs/rules/release.md "Never ship secrets in the installer" / "Known and accepted".
 const RESOURCE_GLOBS_ALLOWED_TO_BE_GITIGNORED = ['../node_modules/**/*', '../bin/*'];
 
 // Expands a bundle.resources entry (relative to src-tauri) to the paths it
@@ -101,7 +101,7 @@ test('bundle.resources ships package.json, and it declares type: module', () => 
 
 // config.yml, commands.yml, data/, and (as of the src/daemon leak) any other
 // gitignored path are never supposed to reach the installed bundle — see
-// AGENTS.md's "Never ship secrets in the installer". The previous version of
+// docs/rules/release.md "Never ship secrets in the installer". The previous version of
 // this test only string-matched three hardcoded filenames against the raw
 // config, which gave false assurance: it never actually looked at what the
 // globs expand to on disk, so `../src/**/*` sweeping in the gitignored
@@ -298,7 +298,7 @@ test('prepare-frontend copies index.html and its scripts to the right destinatio
   }
 });
 
-// Версия живёт в трёх местах (см. «Release» в AGENTS.md): package.json,
+// Версия живёт в трёх местах (см. docs/rules/release.md): package.json,
 // tauri.conf.json (имя инсталлятора) и Cargo.toml (VERSIONINFO у exe). С тех
 // пор как её показывают в трее и в About, расхождение видно ещё и пользователю:
 // UI берёт версию из tauri.conf.json через `package_info()`.

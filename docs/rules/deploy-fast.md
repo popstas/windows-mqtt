@@ -7,7 +7,7 @@
 | Только node (`src/`, тесты) | `npm run deploy-fast` |
 | UI (`index.html`) или Rust (`src-tauri/`) | `npm run deploy-local` |
 
-Обе команды выполняются на самой Windows-машине; с Linux — `data/deploy-win.sh` (`AGENTS.md`, «Выкатка на Windows-машину с Linux»).
+Обе команды выполняются на самой Windows-машине; с Linux — `data/deploy-win.sh` (`docs/rules/deploy.md`, «Выкатка на Windows-машину с Linux»).
 
 `deploy-fast` копирует node-часть в установленное приложение за секунды. Интерфейс вшит в бинарник — скрипт сам откажется, если в diff есть UI/Rust. `deploy-local` висит часами, если приложение наследует stdout: должно быть `stdio: 'ignore'`.
 
