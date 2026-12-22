@@ -82,7 +82,7 @@ Binds midi signals to exec or mqtt actions.
 
 ### notify
 - `home/room/pc/notify/notify 'message'` - simple notify
-- `home/room/pc/notify/notify '{"title": "title", "msg": "msg", "app": "Planfix", "icon": "/path/to/planfix.png", "actions": ["OK"]}'` - full notify
+- `home/room/pc/notify/notify '{"title": "title", "msg": "msg", "app": "Planfix", "icon": "/path/to/planfix.png", "actions": ["OK"]}'` - full notify; `icon` is an absolute path to a local image (png, ico) and overrides `appIcons`; if the file is missing, the `app` icon is used
 - `home/room/pc/notify/clear 'msg text'` - clear notify on Android (for MacroDroid), you must define `config.modules.notify.clearNotificationWebhook` for this
 
 ### obs

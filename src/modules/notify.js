@@ -1,6 +1,7 @@
 import notifier from 'node-notifier';
 import path from 'path';
 import axios from 'axios';
+import fs from 'fs';
 import { spawn } from 'child_process';
 import { pathToFileURL } from 'url';
 
@@ -56,6 +57,13 @@ $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
   child.on('error', (e) => console.log('notifyPersistent error', e));
 }
 
+// `icon` из сообщения, если такой файл есть. UNC отсекаем до existsSync: путь
+// приходит из MQTT, а обращение к чужой шаре отдаёт ей NTLM-хэш.
+export function messageIcon(icon) {
+  if (typeof icon !== 'string' || /^[\\/]{2}/.test(icon) || !fs.existsSync(icon)) return;
+  return icon;
+}
+
 export default async (mqtt, config, log) => {
 
   async function notify(topic, message) {
@@ -82,6 +90,7 @@ export default async (mqtt, config, log) => {
       if (appIcons[obj.app]) {
         data.icon = path.join(import.meta.dirname, '..', '..', 'assets', 'icons', appIcons[obj.app]);
       }
+      data.icon = messageIcon(obj.icon) ?? data.icon;
 
       // sound
       const appSounds = config.appSounds || {};
