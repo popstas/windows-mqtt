@@ -13,35 +13,75 @@ import { spawnSync } from 'node:child_process';
 // группу процессов, но ParentProcessId остаётся прежним, а /T смотрит именно на
 // него.
 //
-// Поэтому убиваем ровно двоих: само приложение и его node-сайдкар. Сайдкар
-// опознаётся по командной строке — Tauri запускает его как
-// `node <resourceRoot>\src\index.js`, и путь установки отличает его от всех
-// прочих node в системе (их обычно десяток: Cursor, языковые серверы, наши
-// собственные вызовы).
-function nodeSidecarPids(resourceRoot) {
+// Поэтому убиваем ровно двоих: само приложение и его node-сайдкар (audio-watcher
+// дожидаемся, см. waitWatcherExit). Сайдкар опознаётся по командной строке —
+// Tauri запускает его как `node <resourceRoot>\src\index.js`, и путь установки
+// отличает его от всех прочих node в системе (их обычно десяток: Cursor,
+// языковые серверы, наши собственные вызовы).
+
+/** @typedef {(cmd: string, args: string[], opts: object) => any} Run  spawnSync; подменяют тесты. */
+
+/** @param {Run} [run] */
+function nodeSidecarPids(resourceRoot, run = spawnSync) {
+  return processPids('node.exe', 'CommandLine', resourceRoot, run);
+}
+
+// PID процессов `name`, у которых в поле `field` есть `text`.
+function processPids(name, field, text, run) {
   // Contains, а не -like: в -like обратный слеш не спецсимвол, зато спецсимволы
   // там `*`, `?` и `[`, так что путь пришлось бы экранировать наполовину.
   // Сравнение в нижнем регистре — букву диска Windows отдаёт то так, то этак.
   // Одинарные кавычки в пути удваиваем: внутри '...' это их экранирование.
-  const needle = resourceRoot.toLowerCase().replace(/'/g, "''");
-  const script = `Get-CimInstance Win32_Process -Filter "Name='node.exe'" `
-    + `| Where-Object { $_.CommandLine -and $_.CommandLine.ToLower().Contains('${needle}') } `
+  const needle = text.toLowerCase().replace(/'/g, "''");
+  const script = `Get-CimInstance Win32_Process -Filter "Name='${name}'" `
+    + `| Where-Object { $_.${field} -and $_.${field}.ToLower().Contains('${needle}') } `
     + `| ForEach-Object { $_.ProcessId }`;
-  const res = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], {
+  const res = run('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], {
     encoding: 'utf8',
   });
   if (res.status !== 0 || !res.stdout) return [];
   return res.stdout.split(/\r?\n/).map(s => s.trim()).filter(s => /^\d+$/.test(s));
 }
 
-function stopApp(resourceRoot) {
+function sleep(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+// audio-watcher выходит сам по EOF на stdin после смерти node, но не мгновенно: пока он жив,
+// deploy-fast и установщик получают EPERM на bin\audio-watcher.exe. Ждём только watcher этой
+// установки (по пути exe), не вышедший за waitMs гасим по PID и ждём ещё раз.
+function waitWatcherExit(resourceRoot, run, waitMs) {
+  let deadline = Date.now() + waitMs;
+  let forced = false;
+  for (;;) {
+    const pids = processPids('audio-watcher.exe', 'ExecutablePath', `${resourceRoot}\\`, run);
+    if (!pids.length) return;
+    if (Date.now() >= deadline) {
+      if (forced) {
+        process.stderr.write(`audio-watcher не вышел: PID ${pids.join(', ')}\n`);
+        return;
+      }
+      for (const pid of pids) run('taskkill', ['/PID', pid, '/F'], { encoding: 'utf8' });
+      forced = true;
+      deadline = Date.now() + waitMs;
+      continue;
+    }
+    sleep(200);
+  }
+}
+
+/**
+ * @param {string} resourceRoot
+ * @param {{ run?: Run, waitMs?: number }} [opts]
+ */
+function stopApp(resourceRoot, { run = spawnSync, waitMs = 5000 } = {}) {
   // Сайдкар ищем до того, как убить родителя: после смерти приложения он
   // осиротеет, но командная строка у него не изменится — просто так надёжнее,
   // если PowerShell окажется медленнее taskkill.
-  const pids = nodeSidecarPids(resourceRoot);
+  const pids = nodeSidecarPids(resourceRoot, run);
 
   // Без /T: только сам процесс приложения.
-  spawnSync('taskkill', ['/IM', 'windows-mqtt.exe', '/F'], { stdio: 'inherit' });
+  run('taskkill', ['/IM', 'windows-mqtt.exe', '/F'], { stdio: 'inherit' });
 
   // Сайдкар обычно успевает уйти сам следом за родителем, и taskkill по мёртвому
   // PID печатает ошибку — не по делу, деплой при этом в порядке. Поэтому вывод
@@ -49,7 +89,7 @@ function stopApp(resourceRoot) {
   // вышло: вот это уже помешает установщику заменить файлы.
   let killed = 0;
   for (const pid of pids) {
-    const res = spawnSync('taskkill', ['/PID', pid, '/F'], { encoding: 'utf8' });
+    const res = run('taskkill', ['/PID', pid, '/F'], { encoding: 'utf8' });
     if (res.status === 0) {
       killed += 1;
       continue;
@@ -60,6 +100,7 @@ function stopApp(resourceRoot) {
     }
   }
 
+  waitWatcherExit(resourceRoot, run, waitMs);
   return killed;
 }
 
