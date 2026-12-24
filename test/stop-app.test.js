@@ -37,3 +37,34 @@ test('audio-watcher, не вышедший за таймаут, гасится �
   assert.ok(f.calls.at(-1).includes('audio-watcher.exe'), 'после taskkill проверяет, что процесса нет');
   assert.ok(!f.calls.some((c) => c.includes('/T')));
 });
+
+// Подставной запуск: общий скрипт снятия значка отвечает кодом `status`, остальные процессы пусты.
+function fakeTray(status) {
+  const calls = [];
+  const run = (cmd, args, opts) => {
+    const line = [cmd, ...args].join(' ');
+    calls.push({ line, opts });
+    return { status: line.includes('stop-tray-app.ps1') ? status : 0, stdout: '' };
+  };
+  const tray = () => calls.find((c) => c.line.includes('stop-tray-app.ps1'));
+  const byName = () => calls.filter((c) => c.line.startsWith('taskkill /IM'));
+  return { run, calls, tray, byName };
+}
+
+test('приложение гасит общий скрипт windows11-manager, без окна и без taskkill', () => {
+  const f = fakeTray(0);
+  stopApp(ROOT, { run: f.run });
+  assert.match(f.tray().line, /[\\/]windows11-manager[\\/]scripts[\\/]stop-tray-app\.ps1 windows-mqtt\.exe$/);
+  assert.strictEqual(f.tray().opts.windowsHide, true);
+  assert.strictEqual(f.byName().length, 0);
+  assert.ok(f.calls[0].line.includes('node.exe'), 'сайдкар найден до гашения родителя');
+});
+
+// Ненулевой код даёт и отсутствующий файл, и не умерший процесс; null - не поднялся powershell.
+test('общий скрипт не отработал - прежний taskkill без /T', () => {
+  for (const status of [1, null]) {
+    const f = fakeTray(status);
+    stopApp(ROOT, { run: f.run });
+    assert.deepStrictEqual(f.byName().map((c) => c.line), ['taskkill /IM windows-mqtt.exe /F']);
+  }
+});
