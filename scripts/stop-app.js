@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 // Остановка установленного приложения перед деплоем.
 //
@@ -18,6 +19,13 @@ import { spawnSync } from 'node:child_process';
 // Tauri запускает его как `node <resourceRoot>\src\index.js`, и путь установки
 // отличает его от всех прочих node в системе (их обычно десяток: Cursor,
 // языковые серверы, наши собственные вызовы).
+
+// Общий скрипт windows11-manager (репозиторий лежит рядом с этим): снимает значок из трея,
+// гасит процесс тоже без /T и ждёт, пока тот пропадёт из списка. Без него убитое приложение
+// оставляет значок до наведения мыши.
+const STOP_TRAY_SCRIPT = fileURLToPath(
+  new URL('../../windows11-manager/scripts/stop-tray-app.ps1', import.meta.url),
+);
 
 /** @typedef {(cmd: string, args: string[], opts: object) => any} Run  spawnSync; подменяют тесты. */
 
@@ -80,8 +88,15 @@ function stopApp(resourceRoot, { run = spawnSync, waitMs = 5000 } = {}) {
   // если PowerShell окажется медленнее taskkill.
   const pids = nodeSidecarPids(resourceRoot, run);
 
-  // Без /T: только сам процесс приложения.
-  run('taskkill', ['/IM', 'windows-mqtt.exe', '/F'], { stdio: 'inherit' });
+  // Без /T и там, и тут: только сам процесс приложения.
+  const tray = run('powershell', [
+    '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+    '-File', STOP_TRAY_SCRIPT, 'windows-mqtt.exe',
+  ], { stdio: 'inherit', windowsHide: true });
+  if (tray.status !== 0) {
+    process.stderr.write('stop-tray-app.ps1 не отработал: taskkill /F, значок мог остаться в трее\n');
+    run('taskkill', ['/IM', 'windows-mqtt.exe', '/F'], { stdio: 'inherit' });
+  }
 
   // Сайдкар обычно успевает уйти сам следом за родителем, и taskkill по мёртвому
   // PID печатает ошибку — не по делу, деплой при этом в порядке. Поэтому вывод

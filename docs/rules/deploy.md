@@ -16,7 +16,10 @@ silent install → relaunch). The individual steps:
    replace files that are in use, and killing only the parent can leave an
    orphan `node.exe` (the Node child runs `...\windows-mqtt\_up_\src\index.js`).
    Use `scripts/stop-app.js`, never `taskkill /T`: it walks the process tree and
-   takes the user's Windows Terminal with it.
+   takes the user's Windows Terminal with it. It stops the app with
+   `..\windows11-manager\scripts\stop-tray-app.ps1` (the repo next to this one),
+   which also removes the tray icon; without that script, or when it fails,
+   plain `taskkill /F` is used and the dead icon stays until the mouse hovers it.
 3. **Run the installer silently**: `<...>_x64-setup.exe /S` (NSIS `/S` flag).
 4. **Launch**: start `C:\Users\popstas\AppData\Local\windows-mqtt\windows-mqtt.exe`.
 
@@ -53,7 +56,16 @@ BRANCH=task/foo ./data/deploy-win.sh          # обкатать ветку до
   заменит файлы в `_up_`. Только через `scripts/stop-app.js`: там `taskkill`
   намеренно без `/T`, потому что `/T` ходит по ParentProcessId и уносит заодно
   пользовательский WindowsTerminal, если тот когда-то поднялся из-под
-  приложения.
+  приложения. Значок из трея снимает общий
+  `..\windows11-manager\scripts\stop-tray-app.ps1`, который `stop-app.js` берёт
+  из соседнего репозитория; нет его или он вернул ошибку - `taskkill /F`, и
+  мёртвый значок висит до наведения мыши.
+
+- Задаче `windows-mqtt` после `schtasks /create` нужны настройки через
+  `Set-ScheduledTask`: `-AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+  -ExecutionTimeLimit ([TimeSpan]::Zero)`. По умолчанию планировщик не стартует
+  её от батареи, гасит при переходе на батарею и через 72 часа; ключей для
+  этого у `schtasks` нет.
 
 - Запуск — только через `schtasks /ru <user> /it`. Служба OpenSSH сажает сессию
   в session 0, а рабочий стол человека — в session 1; запущенный напрямую трей
