@@ -89,9 +89,13 @@
 
 - A new frontend page needs three edits, not one: a `copyFileSync` line in
   `scripts/prepare-frontend.js` (the repo root is the source, `frontend/` is the
-  build input), a window entry in `app.windows` in `tauri.conf.json`, and that
-  window's label in `capabilities/default.json` — a label missing from
-  capabilities gets a webview that cannot `invoke`.
+  build input), a window entry in `app.windows` in `tauri.conf.json` with
+  `"create": false`, and that window's label in `capabilities/default.json` — a
+  label missing from capabilities gets a webview that cannot `invoke`.
+
+- Окна создаются при открытии (`open_window` в `main.rs`), крестик уничтожает
+  окно: на старте webview нет, и `create: false` не снимать. Всё, что окно должно
+  показать из прошлого, хранит Rust (лог - `LogBuffer`, пиши через `log_line`).
 
 - The version shown in the UI (main window title, tray header, About window)
   comes from `app.package_info().version`, i.e. from `tauri.conf.json`. That is

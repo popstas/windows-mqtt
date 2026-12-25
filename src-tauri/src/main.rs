@@ -6,12 +6,12 @@ use chrono::{Local, NaiveDate, NaiveDateTime, TimeZone};
 use mqtt_bridge::{parse_broker, tls_roots_for, MqttBridge, MqttConfig, MqttEvent};
 use rumqttc::QoS;
 use serde::{Deserialize, Serialize};
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{collections::VecDeque, path::PathBuf, sync::Arc, time::Duration};
 use tauri::{
     async_runtime::Mutex,
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
     tray::TrayIconBuilder,
-    Emitter, Manager, State, WindowEvent,
+    Emitter, Manager, State, WebviewWindowBuilder,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tauri_plugin_opener::OpenerExt;
@@ -64,8 +64,47 @@ struct MqttConnected(Arc<std::sync::atomic::AtomicBool>);
 
 #[derive(Clone, Serialize)]
 struct LogPayload {
+    seq: u64,
     message: String,
     level: String,
+}
+
+const LOG_LIMIT: usize = 500;
+
+/// Последние строки лога: окно создаётся по клику и забирает их `get_log_lines`.
+#[derive(Default)]
+struct LogBuffer {
+    lines: VecDeque<LogPayload>,
+    last_seq: u64,
+}
+
+impl LogBuffer {
+    fn push(&mut self, level: &str, message: String) -> LogPayload {
+        self.last_seq += 1;
+        let line = LogPayload {
+            seq: self.last_seq,
+            message,
+            level: level.into(),
+        };
+        if self.lines.len() == LOG_LIMIT {
+            self.lines.pop_front();
+        }
+        self.lines.push_back(line.clone());
+        line
+    }
+}
+
+#[derive(Default)]
+struct LogState(std::sync::Mutex<LogBuffer>);
+
+/// Единственный путь строки в лог: в буфер и, если окно открыто, событием в него.
+fn log_line(app: &tauri::AppHandle, level: &str, message: impl Into<String>) {
+    let state = app.state::<LogState>();
+    let mut buffer = state.0.lock().expect("log buffer poisoned");
+    let line = buffer.push(level, message.into());
+    // emit под замком: иначе два потока отправят строки не в порядке seq, и
+    // страница отбросит отставшую как повтор.
+    let _ = app.emit("server-log", line);
 }
 
 struct AutoplaceTimer(Mutex<Option<tauri::async_runtime::JoinHandle<()>>>);
@@ -97,12 +136,10 @@ async fn send_command_with(
             Err(_) => return,
         };
         if let Err(e) = child.write(line.as_bytes()) {
-            let _ = app.emit(
-                "server-log",
-                LogPayload {
-                    message: format!("Failed to send command '{}': {}", action, e),
-                    level: "error".into(),
-                },
+            log_line(
+                app,
+                "error",
+                format!("Failed to send command '{}': {}", action, e),
             );
         }
     }
@@ -331,13 +368,7 @@ fn spawn_node_server(
                         },
                         Err(_) => {
                             // Not JSON — treat as log output
-                            let _ = app_handle.emit(
-                                "server-log",
-                                LogPayload {
-                                    message: line,
-                                    level: "info".into(),
-                                },
-                            );
+                            log_line(&app_handle, "info", line);
                         }
                     }
                 }
@@ -347,26 +378,14 @@ fn spawn_node_server(
                     // traces, direct stderr writes) default to "info".
                     let line = String::from_utf8_lossy(&buf).to_string();
                     let (level, message) = parse_stderr_log(&line);
-                    let _ = app_handle.emit(
-                        "server-log",
-                        LogPayload {
-                            message,
-                            level: level.into(),
-                        },
-                    );
+                    log_line(&app_handle, level, message);
                 }
                 CommandEvent::Terminated(payload) => {
                     let (level, message) = match payload.code {
                         Some(code) => describe_child_exit(code),
                         None => ("warn", "Node server stopped (no exit code)".to_string()),
                     };
-                    let _ = app_handle.emit(
-                        "server-log",
-                        LogPayload {
-                            message,
-                            level: level.into(),
-                        },
-                    );
+                    log_line(&app_handle, level, message);
                     let mut guard = server_state.lock().await;
                     *guard = None;
                     break;
@@ -393,35 +412,29 @@ fn spawn_bridge_to_js_writer(
                 MqttEvent::Message { topic, payload } => IpcToJs::Message { topic, payload },
                 MqttEvent::Connected => {
                     connected.store(true, std::sync::atomic::Ordering::Relaxed);
-                    let _ = app.emit(
-                        "server-log",
-                        LogPayload {
-                            message: format!("MQTT connected to {endpoint} (Rust bridge)"),
-                            level: "info".into(),
-                        },
+                    log_line(
+                        &app,
+                        "info",
+                        format!("MQTT connected to {endpoint} (Rust bridge)"),
                     );
                     IpcToJs::Connected
                 }
                 MqttEvent::Disconnected(reason) => {
                     connected.store(false, std::sync::atomic::Ordering::Relaxed);
-                    let _ = app.emit(
-                        "server-log",
-                        LogPayload {
-                            message: format!("MQTT disconnected from {endpoint}: {reason}"),
-                            level: "warn".into(),
-                        },
+                    log_line(
+                        &app,
+                        "warn",
+                        format!("MQTT disconnected from {endpoint}: {reason}"),
                     );
                     IpcToJs::Disconnected { reason }
                 }
                 // Только в лог: node-ребёнок и так не видел связи, и сообщать
                 // ему «отключено» было бы неправдой.
                 MqttEvent::ConnectFailed(reason) => {
-                    let _ = app.emit(
-                        "server-log",
-                        LogPayload {
-                            message: format!("MQTT cannot connect to {endpoint}: {reason}"),
-                            level: "warn".into(),
-                        },
+                    log_line(
+                        &app,
+                        "warn",
+                        format!("MQTT cannot connect to {endpoint}: {reason}"),
                     );
                     continue;
                 }
@@ -463,21 +476,9 @@ fn replay_connected_if_needed(
 // --- Tauri commands ---
 
 #[tauri::command]
-async fn start_mqtt_server(
-    app: tauri::AppHandle,
-    state: State<'_, ServerState>,
-) -> Result<(), String> {
-    let mut child_guard = state.0.lock().await;
-    if child_guard.is_some() {
-        return Ok(());
-    }
-
-    let bridge = app.state::<BridgeState>();
-    let mut child = spawn_node_server(&app, state.0.clone(), bridge.0.clone())?;
-    replay_connected_if_needed(&app, &mut child);
-    *child_guard = Some(child);
-
-    Ok(())
+fn get_log_lines(state: State<'_, LogState>) -> Vec<LogPayload> {
+    let buffer = state.0.lock().expect("log buffer poisoned");
+    buffer.lines.iter().cloned().collect()
 }
 
 /// Версия приложения для UI (окно About, заголовок главного окна).
@@ -938,13 +939,7 @@ fn register_shortcut_with_retry(
                         "Failed to register {log_label} hotkey '{shortcut_str}' after {ATTEMPTS} attempts: {e}"
                     );
                     eprintln!("{message}");
-                    let _ = app.emit(
-                        "server-log",
-                        LogPayload {
-                            message,
-                            level: "warn".into(),
-                        },
-                    );
+                    log_line(&app, "warn", message);
                 }
                 Err(_) => std::thread::sleep(Duration::from_millis(300)),
             }
@@ -952,6 +947,44 @@ fn register_shortcut_with_retry(
     });
 }
 
+// --- Windows ---
+
+/// Окон на старте нет (`create: false`): webview стоит памяти, а открывают их
+/// редко. Всегда из своей задачи: создание окна прямо в обработчике меню или
+/// трея на Windows виснет (wry#583).
+fn open_window(app: &tauri::AppHandle, label: &'static str) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = show_or_create_window(&app, label) {
+            log_line(&app, "error", format!("Failed to open window '{label}': {e}"));
+        }
+    });
+}
+
+fn show_or_create_window(app: &tauri::AppHandle, label: &str) -> tauri::Result<()> {
+    // tauri проверяет занятость label задолго до того, как вносит окно в список:
+    // два быстрых клика прошли бы проверку оба и оставили окно-сироту.
+    static CREATING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _creating = CREATING.lock().unwrap_or_else(|e| e.into_inner());
+    let window = match app.get_webview_window(label) {
+        Some(window) => window,
+        None => {
+            let config = app
+                .config()
+                .app
+                .windows
+                .iter()
+                .find(|w| w.label == label)
+                .ok_or(tauri::Error::WindowNotFound)?;
+            let title = format!("{} v{}", config.title, app.package_info().version);
+            WebviewWindowBuilder::from_config(app, config)?
+                .title(title)
+                .build()?
+        }
+    };
+    window.show()?;
+    window.set_focus()
+}
 
 // --- Main ---
 
@@ -961,39 +994,18 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(ServerState::default())
+        .manage(LogState::default())
         .manage(AutoplaceTimer(Mutex::new(None)))
         .manage(CurrentShortcut(Mutex::new(Some(
             "ctrl+alt+shift+p".to_string(),
         ))))
         .invoke_handler(tauri::generate_handler![
-            start_mqtt_server,
+            get_log_lines,
             get_enabled_modules,
             get_app_version,
             open_external_url
         ])
-        .on_window_event(|window, event| match event {
-            WindowEvent::CloseRequested { api, .. } => {
-                let _ = window.hide();
-                api.prevent_close();
-            }
-            _ => {}
-        })
         .setup(|app| {
-            // Hide main window on startup
-            //
-            // Заголовок с версией ставится здесь, а не в tauri.conf.json:
-            // конфиг статичен, а версия должна подтягиваться из него же
-            // (`package_info`), чтобы не разъезжаться при релизе.
-            let version = app.package_info().version.to_string();
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.set_title(&format!("windows-mqtt v{version}"));
-                window.hide().ok();
-            }
-            if let Some(window) = app.get_webview_window("about") {
-                let _ = window.set_title(&format!("About windows-mqtt v{version}"));
-                window.hide().ok();
-            }
-
             let app_handle = app.handle().clone();
 
             // Kept as a Result rather than unwrapped here so the MQTT config
@@ -1009,13 +1021,7 @@ fn main() {
                 })
                 .unwrap_or_else(|e| {
                     eprintln!("MQTT config error: {e}");
-                    let _ = app_handle.emit(
-                        "server-log",
-                        LogPayload {
-                            message: format!("MQTT config error: {e}"),
-                            level: "error".into(),
-                        },
-                    );
+                    log_line(&app_handle, "error", format!("MQTT config error: {e}"));
                     // Откат — всегда голый localhost:1883, никогда не TLS и не
                     // «почти тот» адрес из негодного mqtt.host.
                     MqttConfig {
@@ -1039,8 +1045,8 @@ fn main() {
             app.manage(MqttConnected(connected.clone()));
             spawn_bridge_to_js_writer(app_handle.clone(), event_rx, connected.clone(), endpoint);
 
-            // Start the Node server immediately — do not depend on the hidden
-            // webview invoking start_mqtt_server.
+            // Start the Node server immediately: there is no webview until the
+            // user opens a window.
             let autostart_handle = app_handle.clone();
             tauri::async_runtime::spawn(async move {
                 let state = autostart_handle.state::<ServerState>();
@@ -1053,12 +1059,10 @@ fn main() {
                             *guard = Some(child);
                         }
                         Err(e) => {
-                            let _ = autostart_handle.emit(
-                                "server-log",
-                                LogPayload {
-                                    message: format!("Failed to start Node server: {e}"),
-                                    level: "error".into(),
-                                },
+                            log_line(
+                                &autostart_handle,
+                                "error",
+                                format!("Failed to start Node server: {e}"),
                             );
                         }
                     }
@@ -1126,30 +1130,18 @@ fn main() {
                                 app_handle.exit(0);
                             });
                         }
-                        "show" => {
-                            if let Some(window) = app.get_webview_window("main") {
-                                let _ = window.show();
-                                let _ = window.set_focus();
-                            }
-                        }
-                        "about" => {
-                            if let Some(window) = app.get_webview_window("about") {
-                                let _ = window.show();
-                                let _ = window.set_focus();
-                            }
-                        }
+                        "show" => open_window(app, "main"),
+                        "about" => open_window(app, "about"),
                         "reconnect" => {
                             // Reconnect Rust MQTT bridge (no need to restart Node)
                             let app_handle = app.clone();
                             tauri::async_runtime::spawn(async move {
                                 let bridge_state = app_handle.state::<BridgeState>();
                                 bridge_state.0.disconnect().await;
-                                let _ = app_handle.emit(
-                                    "server-log",
-                                    LogPayload {
-                                        message: "MQTT reconnecting (Rust bridge)...".into(),
-                                        level: "info".into(),
-                                    },
+                                log_line(
+                                    &app_handle,
+                                    "info",
+                                    "MQTT reconnecting (Rust bridge)...",
                                 );
                                 // rumqttc will auto-reconnect after disconnect
                             });
@@ -1174,15 +1166,10 @@ fn main() {
                                             if let Err(e) =
                                                 register_shortcut(&app_handle, &new_shortcut)
                                             {
-                                                let _ = app_handle.emit(
-                                                    "server-log",
-                                                    LogPayload {
-                                                        message: format!(
-                                                            "Failed to register hotkey: {}",
-                                                            e
-                                                        ),
-                                                        level: "error".into(),
-                                                    },
+                                                log_line(
+                                                    &app_handle,
+                                                    "error",
+                                                    format!("Failed to register hotkey: {}", e),
                                                 );
                                             }
                                         }
@@ -1239,14 +1226,11 @@ fn main() {
                     } = event
                     {
                         let app = tray.app_handle();
-                        if let Some(window) = app.get_webview_window("main") {
-                            let is_visible = window.is_visible().unwrap_or(false);
-                            if is_visible {
-                                let _ = window.hide();
-                            } else {
-                                let _ = window.show();
-                                let _ = window.set_focus();
+                        match app.get_webview_window("main") {
+                            Some(window) if window.is_visible().unwrap_or(false) => {
+                                let _ = window.close();
                             }
+                            _ => open_window(app, "main"),
                         }
                     }
                 })
@@ -1257,8 +1241,19 @@ fn main() {
 
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|_app, event| {
+            // Крестик закрывает окно совсем, а приложение живёт в трее: выход
+            // «закрылось последнее окно» идёт без кода и отменяется. `Quit`
+            // зовёт `exit(0)` — у него код есть.
+            if let tauri::RunEvent::ExitRequested {
+                code: None, api, ..
+            } = event
+            {
+                api.prevent_exit();
+            }
+        });
 }
 
 #[cfg(test)]
@@ -1294,6 +1289,18 @@ mod tests {
         assert_eq!(version_item_label("1.1.0", None, today), "v1.1.0");
     }
 
+
+    #[test]
+    fn log_buffer_keeps_the_last_500_lines_with_growing_seq() {
+        let mut buffer = super::LogBuffer::default();
+        for i in 1..=501 {
+            let line = buffer.push("info", format!("line {i}"));
+            assert_eq!(line.seq, i);
+        }
+        assert_eq!(buffer.lines.len(), 500);
+        assert_eq!(buffer.lines.front().unwrap().message, "line 2");
+        assert_eq!(buffer.lines.back().unwrap().message, "line 501");
+    }
 
     #[test]
     fn reports_access_violation_as_a_native_crash_error() {

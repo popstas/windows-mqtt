@@ -320,13 +320,22 @@ test('about window is declared and allowed in capabilities', () => {
   const about = (conf.app.windows || []).find(w => w.label === 'about');
   assert.ok(about, 'tauri.conf.json must declare the "about" window');
   assert.equal(about.url, 'about.html');
-  assert.equal(about.visible, false, 'about window must start hidden');
 
   const capability = readJson(path.join('capabilities', 'default.json'));
   assert.ok(
     capability.windows.includes('about'),
     'capabilities/default.json must list the "about" window'
   );
+});
+
+// Webview стоит процессов msedgewebview2 и десятков мегабайт, а окна почти не
+// открывают: окно создаёт Rust по клику, на старте не должно быть ни одного.
+test('no window is created at startup', () => {
+  const windows = readJson('tauri.conf.json').app.windows || [];
+  assert.ok(windows.length > 0, 'tauri.conf.json must still describe the windows');
+  for (const w of windows) {
+    assert.equal(w.create, false, `window "${w.label}" must have "create": false`);
+  }
 });
 
 test('config.example.yml no longer defines claudeProjects (moved to windows11-manager)', () => {

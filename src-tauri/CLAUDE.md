@@ -65,6 +65,7 @@ The Node child is spawned with `TAURI_BRIDGE=1` env var. In this mode:
 
 ## Lifecycle
 
-- The Node child is spawned from `.setup()` (not from the webview). `start_mqtt_server` stays as an idempotent manual retry.
+- The Node child is spawned from `.setup()` (not from the webview), and only there.
+- Windows are not created at startup: `open_window` builds one from `tauri.conf.json` on demand and the close button destroys it; `RunEvent::ExitRequested` without a code is prevented so the app stays in the tray.
 - On Quit, Rust sends `action: app/shutdown`, waits 800ms for module `onStop` cleanup, then kills the child — no zombie node.exe.
-- If MQTT is already connected when a child is (re)spawned, Rust replays `connected` right after spawn via the shared `replay_connected_if_needed(app, child)` helper. It runs from BOTH the `.setup()` autostart path and `start_mqtt_server`, so a manual "Start server" after MQTT is connected still delivers `connected` to the fresh child (otherwise the replay was dropped by `spawn_bridge_to_js_writer` because no child existed yet).
+- If MQTT is already connected when a child is (re)spawned, Rust replays `connected` right after spawn via the `replay_connected_if_needed(app, child)` helper (otherwise the replay was dropped by `spawn_bridge_to_js_writer` because no child existed yet).
