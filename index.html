@@ -32,19 +32,31 @@
         const { invoke } = window.__TAURI__.core;
         const { listen } = window.__TAURI__.event;
 
-        // Subscribe to logs BEFORE starting the server so early lines are kept.
+        // Окно создаётся по клику, поэтому всё написанное раньше лежит в буфере
+        // Rust. Сначала подписка, потом история: иначе строка между ними
+        // пропадёт. Пока история не показана, события ждут в `pending`, а
+        // повторы отсекаются по `seq`.
+        let lastSeq = 0;
+        let pending = [];
+        const showLine = (line) => {
+          if (line.seq <= lastSeq) return;
+          lastSeq = line.seq;
+          appendLog(`[${line.level}] ${line.message}`.trim());
+        };
         await listen('server-log', (event) => {
-          const payload = event.payload || {};
-          const prefix = payload.level ? `[${payload.level}] ` : '';
-          appendLog(`${prefix}${payload.message || ''}`.trim());
+          if (pending) pending.push(event.payload);
+          else showLine(event.payload);
         });
+        const history = await invoke('get_log_lines');
+        history.forEach(showLine);
+        pending.forEach(showLine);
+        pending = null;
 
-        // Заголовок окна ставит Rust (`setup`), но document.title на некоторых
+        // Заголовок окна ставит Rust, но document.title на некоторых
         // платформах перебивает его — держим здесь ту же строку с версией.
         const version = await invoke('get_app_version');
         document.title = `windows-mqtt v${version}`;
 
-        await invoke('start_mqtt_server');
         const enabledModules = await invoke('get_enabled_modules');
         renderEnabledModules(enabledModules);
       }
